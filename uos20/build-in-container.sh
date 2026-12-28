@@ -73,7 +73,7 @@ if [ "$(printf '%s\nGLIBC_2.28\n' "$need" | sort -V | tail -n 1)" != GLIBC_2.28 
     exit 1
 fi
 
-./packaging/linux/bundle.sh "$version" aarch64 \
+sh ./packaging/linux/bundle.sh "$version" aarch64 \
     /work/target/release-fast/arke /work/out
 
 # The package must install and run on Debian 10 (the same glibc/libgcc generation as UOS 20).
