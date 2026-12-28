@@ -1,0 +1,93 @@
+diff --git a/crates/app/src/settings.rs b/crates/app/src/settings.rs
+index aa661943..eb7f55d0 100644
+--- a/crates/app/src/settings.rs
++++ b/crates/app/src/settings.rs
+@@ -1047,7 +1047,7 @@ pub(crate) struct Settings {
+     pub(crate) background_image: Option<PathBuf>,
+     /// Background image opacity in percent.
+     pub(crate) background_opacity: u8,
+-    /// Interface scale in percent (80..=150), on top of the Windows DPI scale.
++    /// Interface scale in percent (80..=200), on top of the Windows DPI scale.
+     pub(crate) ui_scale: u32,
+     /// Dragged sidebar width at 100% scale; 0 is the default width.
+     pub(crate) sidebar_width: f32,
+diff --git a/crates/app/src/tests/scale.rs b/crates/app/src/tests/scale.rs
+index 22f6260a..91464ce6 100644
+--- a/crates/app/src/tests/scale.rs
++++ b/crates/app/src/tests/scale.rs
+@@ -19,8 +19,12 @@ fn interface_scale_multiplies_themed_sizes() {
+     assert_eq!(theme::sidebar_full_width(), px(372.));
+     assert!(theme::set_scale(80));
+     assert_eq!(theme::h_row(), px(25.6));
++    assert!(theme::set_scale(175));
++    assert_eq!(theme::h_ctl(), px(56.));
++    assert!(theme::set_scale(200));
++    assert_eq!(theme::h_ctl(), px(64.));
+     theme::set_scale(1000);
+-    assert_eq!(theme::scale_pct(), 150);
++    assert_eq!(theme::scale_pct(), 200);
+     theme::set_scale(1);
+     assert_eq!(theme::scale_pct(), 80);
+ }
+diff --git a/crates/ui/src/theme.rs b/crates/ui/src/theme.rs
+index 8264d327..91513178 100644
+--- a/crates/ui/src/theme.rs
++++ b/crates/ui/src/theme.rs
+@@ -152,11 +152,11 @@ pub const FW_STRONG: FontWeight = FontWeight::SEMIBOLD;
+ 
+ // --- Interface scale ---
+ 
+-/// Interface scale in percent (80..=150), applied on top of the Windows DPI scale.
++/// Interface scale in percent (80..=200), applied on top of the Windows DPI scale.
+ static SCALE_PCT: AtomicU32 = AtomicU32::new(100);
+ 
+ /// The interface scales Settings offers, in percent.
+-pub const SCALES: [u32; 6] = [80, 90, 100, 110, 125, 150];
++pub const SCALES: [u32; 8] = [80, 90, 100, 110, 125, 150, 175, 200];
+ 
+ /// Sets the interface scale (percent). Returns whether it changed; every window repaints.
+ pub fn set_scale(pct: u32) -> bool {
+diff --git a/third_party/gpui-pre-linux/src/linux/wayland/client.rs b/third_party/gpui-pre-linux/src/linux/wayland/client.rs
+index 539c6452..c42c3f70 100644
+--- a/third_party/gpui-pre-linux/src/linux/wayland/client.rs
++++ b/third_party/gpui-pre-linux/src/linux/wayland/client.rs
+@@ -2881,9 +2881,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                 value,
+                 ..
+             } => {
+-                if state.axis_source == AxisSource::Wheel {
+-                    return;
+-                }
++                // KWin 5.27 sends wheel scrolling as axis_source(Wheel) + axis(15.0)
++                // without axis_discrete/axis_value120; use the axis value here too.
+                 let axis = if state.modifiers.shift {
+                     wl_pointer::Axis::HorizontalScroll
+                 } else {
+diff --git a/third_party/gpui-pre-wgpu/src/wgpu_context.rs b/third_party/gpui-pre-wgpu/src/wgpu_context.rs
+index 0f413cae..2ea32e80 100644
+--- a/third_party/gpui-pre-wgpu/src/wgpu_context.rs
++++ b/third_party/gpui-pre-wgpu/src/wgpu_context.rs
+@@ -470,7 +470,8 @@ impl WgpuContext {
+         #[cfg(not(target_family = "wasm"))]
+         let required_limits = wgpu::Limits::downlevel_defaults()
+             .using_resolution(adapter.limits())
+-            .using_alignment(adapter.limits());
++            .using_alignment(adapter.limits())
++            .or_worse_values_from(&adapter.limits());
+ 
+         let (device, queue) = adapter
+             .request_device(&wgpu::DeviceDescriptor {
+@@ -743,7 +744,12 @@ impl WgpuContext {
+     }
+ 
+     pub fn uses_webgl_instance_data(&self) -> bool {
+-        matches!(self.backend, WgpuBackend::Gl) && cfg!(target_family = "wasm")
++        (matches!(self.backend, WgpuBackend::Gl) && cfg!(target_family = "wasm"))
++            || !self
++                .adapter
++                .get_downlevel_capabilities()
++                .flags
++                .contains(wgpu::DownlevelFlags::VERTEX_STORAGE)
+     }
+ 
+     pub fn supports_dual_source_blending(&self) -> bool {

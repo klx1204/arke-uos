@@ -1,0 +1,21 @@
+--- a/packaging/linux/nfpm.yaml	2026-12-28 09:17:45.667574106 +0800
++++ b/packaging/linux/nfpm.yaml	2026-12-28 09:17:45.687574106 +0800
+@@ -139,8 +139,8 @@
+ overrides:
+   deb:
+     depends:
+-      - libc6 (>= 2.34)
+-      - libgcc-s1
++      - libc6 (>= 2.28)
++      - "libgcc-s1 | libgcc1"
+       - libxcb1
+       - libxkbcommon0
+       - libxkbcommon-x11-0
+@@ -195,3 +195,7 @@
+ 
+ archlinux:
+   packager: Koimsurai <132542914+Koimsurai@users.noreply.github.com>
++
++# UOS 20: refresh caches and restart dde-launcher after install (workflow fills the path in).
++scripts:
++  postinstall: "@POSTINSTALL@"
