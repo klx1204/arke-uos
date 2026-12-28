@@ -19,7 +19,7 @@ It:
 3. Applies the patches here, builds with the `release-fast` profile (`ARKE_UNPORTED=1`),
    packages the deb with nFPM 2.49.1, checks the glibc symbol baseline is ≤ 2.28, and
    installs/runs `arke --version` and `arke --desktop-entry` in Debian 10.
-4. Uploads the `.deb` and `SHA256SUMS` as an Actions artifact (`arke-uos20-<tag>`, kept 90
+4. Uploads the `.deb` and `SHA256SUMS` as an Actions artifact (`arke-uos20-<tag>-<UOS_REV>`, kept 90
    days). No GitHub release is created.
 
 Trigger and download from this machine:
@@ -27,7 +27,7 @@ Trigger and download from this machine:
 ```sh
 gh workflow run uos20-deb.yml -R klx1204/arke-uos
 gh run list -R klx1204/arke-uos --workflow uos20-deb.yml
-gh run download -R klx1204/arke-uos -n arke-uos20-v0.15.1
+gh run download -R klx1204/arke-uos -n arke-uos20-v0.15.1-uos20.2
 ```
 
 Or manually: `TAG=v0.15.1 bash uos20/ci-build.sh` (needs Docker).
@@ -40,6 +40,9 @@ Or manually: `TAG=v0.15.1 bash uos20/ci-build.sh` (needs Docker).
 - `wgpu-hal-30.0.1.patch`: accept tier-1 EGL configs on Linux, use
   `eglGetPlatformDisplayEXT` for EGL 1.4, and accept `WindowKind::Unknown` on Wayland
   (Mali libmali).
+- `atlas-uos.patch`: put image atlas tiles back on the shared polychrome pages with the
+  bucketed allocator (0.13.2 behaviour). Mali GLES stopped drawing file and place icons
+  after 0.15.1 separated image pages and switched to `etagere::AtlasAllocator`.
 - `nfpm-uos20.patch`: `libc6 (>= 2.28)`, `libgcc-s1 | libgcc1`, and the postinstall script
   that refreshes the icon/desktop caches and restarts `dde-launcher`.
 - `arke-postinstall.sh`: the postinstall script above.
