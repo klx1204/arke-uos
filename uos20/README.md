@@ -27,7 +27,7 @@ Trigger and download from this machine:
 ```sh
 gh workflow run uos20-deb.yml -R klx1204/arke-uos
 gh run list -R klx1204/arke-uos --workflow uos20-deb.yml
-gh run download -R klx1204/arke-uos -n arke-uos20-v0.15.1-uos20.2
+gh run download -R klx1204/arke-uos -n arke-uos20-v0.15.1-uos20.3
 ```
 
 Or manually: `TAG=v0.15.1 bash uos20/ci-build.sh` (needs Docker).
@@ -43,6 +43,9 @@ Or manually: `TAG=v0.15.1 bash uos20/ci-build.sh` (needs Docker).
 - `atlas-uos.patch`: put image atlas tiles back on the shared polychrome pages with the
   bucketed allocator (0.13.2 behaviour). Mali GLES stopped drawing file and place icons
   after 0.15.1 separated image pages and switched to `etagere::AtlasAllocator`.
+- `color-format-uos.patch`: on the GL backend, upload the color atlas as `Rgba8Unorm`
+  instead of `Bgra8Unorm`. Mali libmali's GLES rejects BGRA uploads to RGBA8 with
+  `GL_INVALID_OPERATION`, so every color image (file/place icons, thumbnails) stayed empty.
 - `nfpm-uos20.patch`: `libc6 (>= 2.28)`, `libgcc-s1 | libgcc1`, and the postinstall script
   that refreshes the icon/desktop caches and restarts `dde-launcher`.
 - `arke-postinstall.sh`: the postinstall script above.
