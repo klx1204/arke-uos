@@ -14,7 +14,7 @@ apt-get install -y --no-install-recommends \
     libfontconfig1-dev libfreetype6-dev libgstreamer-plugins-base1.0-dev \
     libgstreamer1.0-dev libssl-dev libvulkan-dev libwayland-dev libx11-xcb-dev \
     libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libzstd-dev make \
-    pkg-config tar xz-utils zstd
+    patch pkg-config tar xz-utils zstd
 
 # Rust 1.100.0 as rust-toolchain.toml names. Minimal avoids the Windows target and dev
 # components; RUSTUP_TOOLCHAIN keeps cargo from reading rust-toolchain.toml and pulling them.
