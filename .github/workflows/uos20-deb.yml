@@ -19,7 +19,7 @@ on:
     - cron: "23 19 * * *"
 
 env:
-  UOS_REV: uos20.3
+  UOS_REV: uos20.4
 
 permissions:
   contents: read

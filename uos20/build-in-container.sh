@@ -31,7 +31,7 @@ echo "c28f963b7fca909f4cd26d2b3b0103bd091dcf528850e82bda9beb6ffd610a6d  /tmp/nfp
     sha256sum -c -
 tar -xzf /tmp/nfpm.tar.gz -C /usr/local/bin nfpm
 
-version="${TAG#v}+${UOS_REV:-uos20.3}"
+version="${TAG#v}+${UOS_REV:-uos20.4}"
 cd /work
 git clone --depth 1 --branch "$TAG" https://github.com/Koimsurai/Arke.git src
 cd src
@@ -41,6 +41,7 @@ cd src
 git apply /work/uos20/arke-uos20.patch
 git apply /work/uos20/atlas-uos.patch
 git apply /work/uos20/color-format-uos.patch
+git apply /work/uos20/x11-file-clipboard-uos.patch
 git apply /work/uos20/nfpm-uos20.patch
 cp /work/uos20/arke-postinstall.sh packaging/linux/arke-postinstall.sh
 chmod +x packaging/linux/arke-postinstall.sh

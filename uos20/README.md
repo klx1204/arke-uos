@@ -27,7 +27,7 @@ Trigger and download from this machine:
 ```sh
 gh workflow run uos20-deb.yml -R klx1204/arke-uos
 gh run list -R klx1204/arke-uos --workflow uos20-deb.yml
-gh run download -R klx1204/arke-uos -n arke-uos20-v0.15.1-uos20.3
+gh run download -R klx1204/arke-uos -n arke-uos20-v0.15.1-uos20.4
 ```
 
 Or manually: `TAG=v0.15.1 bash uos20/ci-build.sh` (needs Docker).
@@ -46,6 +46,15 @@ Or manually: `TAG=v0.15.1 bash uos20/ci-build.sh` (needs Docker).
 - `color-format-uos.patch`: on the GL backend, upload the color atlas as `Rgba8Unorm`
   instead of `Bgra8Unorm`. Mali libmali's GLES rejects BGRA uploads to RGBA8 with
   `GL_INVALID_OPERATION`, so every color image (file/place icons, thumbnails) stayed empty.
+- `x11-file-clipboard-uos.patch`: under Wayland, also put copied files on the X11
+  clipboard (XWayland) with the same MIME types. DDE's `dde-clipboard-daemon` republishes
+  the Wayland selection for XWayland programs without `text/uri-list`, leaving only
+  `x-special/gnome-copied-files` and the path as `text/plain`, so WeChat/WeCom pasted the
+  path text. The patch takes the X11 selection back after the daemon's republish (verified
+  against our own `x-special/gnome-copied-files` bytes), so XWayland apps see the whole
+  MIME set. Note: KWin 5.27 / UOS does not bridge file drag-and-drop from Wayland windows to
+  XWayland windows, so dragging files from Arke (or `dde-file-manager`) to WeChat/WeCom
+  still does nothing; copy the files in Arke and paste them instead.
 - `nfpm-uos20.patch`: `libc6 (>= 2.28)`, `libgcc-s1 | libgcc1`, and the postinstall script
   that refreshes the icon/desktop caches and restarts `dde-launcher`.
 - `arke-postinstall.sh`: the postinstall script above.

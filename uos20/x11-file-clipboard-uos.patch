@@ -1,0 +1,409 @@
+diff --git a/crates/app/src/platform/linux/clipboard.rs b/crates/app/src/platform/linux/clipboard.rs
+index 636003ae..d7f74d07 100644
+--- a/crates/app/src/platform/linux/clipboard.rs
++++ b/crates/app/src/platform/linux/clipboard.rs
+@@ -149,7 +149,12 @@ pub(crate) fn set_files(files: &ClipboardFiles) -> Result<u32, ShellError> {
+     if files.paths.is_empty() {
+         return Err(ShellError::ClipboardEmpty);
+     }
+-    write(formats::encode_files(files))
++    let seq = write(formats::encode_files(files))?;
++    // UOS/DDE: the desktop's clipboard daemon drops text/uri-list from the Wayland selection it
++    // republishes for XWayland programs (WeChat, WeCom), leaving only the path as text. Putting
++    // the same files on the X11 clipboard keeps the whole MIME set for those programs.
++    arke_platform::linux::x11_file_clipboard::set_files(files);
++    Ok(seq)
+ }
+ 
+ /// Puts `text` on the clipboard.
+@@ -183,9 +188,13 @@ pub(crate) fn clear_if(seq: u32) {
+         }
+         cx.write_mime_types_to_clipboard(Vec::new())
+     });
+-    if let Ok(Err(err)) = cleared {
+-        // The moved files stay on the clipboard; a paste of them finds nothing to move.
+-        log::debug!("clipboard: clearing it failed: {err}");
++    match cleared {
++        Ok(Ok(())) => arke_platform::linux::x11_file_clipboard::clear(),
++        Ok(Err(err)) => {
++            // The moved files stay on the clipboard; a paste of them finds nothing to move.
++            log::debug!("clipboard: clearing it failed: {err}");
++        }
++        Err(_) => {}
+     }
+ }
+ 
+diff --git a/crates/platform/src/linux.rs b/crates/platform/src/linux.rs
+index c2be76fb..7556d990 100644
+--- a/crates/platform/src/linux.rs
++++ b/crates/platform/src/linux.rs
+@@ -50,6 +50,7 @@ pub mod tray;
+ pub mod udisks;
+ pub mod uri;
+ pub mod user_dirs;
++pub mod x11_file_clipboard;
+ pub mod x11_windows;
+ pub mod xdg;
+ 
+diff --git a/crates/platform/src/linux/x11_file_clipboard.rs b/crates/platform/src/linux/x11_file_clipboard.rs
+new file mode 100644
+index 00000000..91badfdb
+--- /dev/null
++++ b/crates/platform/src/linux/x11_file_clipboard.rs
+@@ -0,0 +1,356 @@
++// Copyright (C) 2026 Koimsurai
++// SPDX-License-Identifier: AGPL-3.0-only
++// Additional terms under section 7 of the license: see NOTICE.
++
++//! Arke on Wayland over XWayland: puts copied files on the X11 `CLIPBOARD` too.
++//!
++//! Under UOS/DDE, `dde-clipboard-daemon` takes over the Wayland selection from XWayland's
++//! clipboard and republishes only the types it kept (`x-special/gnome-copied-files` and
++//! `text/plain`); `text/uri-list` is dropped, so XWayland programs such as WeChat and WeCom
++//! paste the path as text instead of the files. An X11 selection written directly by us is
++//! read whole by the daemon and keeps every type, and X11 programs can read `text/uri-list`
++//! from us while we hold it.
++//!
++//! The daemon overwrites the X11 selection once after each Wayland copy (when it takes the
++//! selection over), so after losing the selection within a few seconds we read the new owner's
++//! `x-special/gnome-copied-files`; only when it is still our file list (the daemon's republish)
++//! do we take the selection back. Anything another program copied is left alone.
++
++use std::sync::OnceLock;
++use std::sync::mpsc;
++use std::thread;
++use std::time::{Duration, Instant};
++
++use x11rb::connection::Connection as _;
++use x11rb::protocol::xproto::{
++    self, Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode,
++    SelectionNotifyEvent, WindowClass,
++};
++use x11rb::protocol::Event;
++use x11rb::rust_connection::RustConnection;
++use x11rb::wrapper::ConnectionExt as _;
++
++use super::clipboard::{GNOME_COPIED_FILES, encode_files};
++use crate::types::ClipboardFiles;
++
++/// No atom or window (`None` in the X11 protocol).
++const NONE: u32 = 0;
++/// How long after losing the selection we try to read what took it; the daemon may have the
++/// window closed again by then.
++const RETAKE_DELAY: Duration = Duration::from_millis(900);
++/// How often the thread wakes to notice a selection that was taken away.
++const POLL_INTERVAL: Duration = Duration::from_millis(40);
++/// How long a check of the current selection owner may take.
++const READ_TIMEOUT: Duration = Duration::from_millis(300);
++/// How many times one copy may be put back after being taken over.
++const MAX_RETAKES: u8 = 3;
++
++enum Job {
++    Files(Vec<(String, Vec<u8>)>),
++    Clear,
++}
++
++static SENDER: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
++
++/// Puts `files` on the X11 clipboard (XWayland), in the same MIME types as the Wayland one.
++/// Does nothing outside a Wayland session or when no X server can be reached.
++pub fn set_files(files: &ClipboardFiles) {
++    if files.paths.is_empty() {
++        return;
++    }
++    send(Job::Files(encode_files(files)));
++}
++
++/// Takes the files off the X11 clipboard when they are still ours (cut files that were moved).
++pub fn clear() {
++    send(Job::Clear);
++}
++
++fn send(job: Job) {
++    let Some(sender) = sender() else {
++        return;
++    };
++    let _ = sender.send(job);
++}
++
++fn sender() -> Option<&'static mpsc::Sender<Job>> {
++    if let Some(sender) = SENDER.get() {
++        return Some(sender);
++    }
++    // Only a Wayland session has the XWayland copy in between; on X11 GPUI already writes the
++    // clipboard itself.
++    if std::env::var_os("WAYLAND_DISPLAY").is_none() || std::env::var_os("DISPLAY").is_none() {
++        return None;
++    }
++    let (tx, rx) = mpsc::channel();
++    if thread::Builder::new()
++        .name("arke-x11-file-clipboard".to_owned())
++        .spawn(move || run(rx))
++        .is_err()
++    {
++        return None;
++    }
++    let _ = SENDER.set(tx);
++    SENDER.get()
++}
++
++fn intern(conn: &RustConnection, name: &str) -> Option<Atom> {
++    Some(conn.intern_atom(false, name.as_bytes()).ok()?.reply().ok()?.atom)
++}
++
++fn run(rx: mpsc::Receiver<Job>) {
++    let Ok((conn, screen_num)) = RustConnection::connect(None) else {
++        return;
++    };
++    let Some(screen) = conn.setup().roots.get(screen_num) else {
++        return;
++    };
++    let Some(clipboard) = intern(&conn, "CLIPBOARD") else {
++        return;
++    };
++    let Some(targets_atom) = intern(&conn, "TARGETS") else {
++        return;
++    };
++    let Ok(window) = conn.generate_id() else {
++        return;
++    };
++    if conn
++        .create_window(
++            0,
++            window,
++            screen.root,
++            -10,
++            -10,
++            1,
++            1,
++            0,
++            WindowClass::INPUT_OUTPUT,
++            0,
++            &CreateWindowAux::new(),
++        )
++        .is_err()
++    {
++        return;
++    }
++
++    // The MIME types and their bytes we offer, and the GNOME list among them (for checking a
++    // selection owner that took the clipboard from us).
++    let mut offered: Vec<(Atom, Vec<u8>)> = Vec::new();
++    let mut gnome: Option<(Atom, Vec<u8>)> = None;
++    let mut set_at: Option<Instant> = None;
++    let mut retake_at: Option<Instant> = None;
++    let mut retakes_left: u8 = 0;
++
++    loop {
++        while let Ok(job) = rx.try_recv() {
++            match job {
++                Job::Files(data) => {
++                    offered.clear();
++                    gnome = None;
++                    for (name, bytes) in data {
++                        let Some(atom) = intern(&conn, &name) else {
++                            continue;
++                        };
++                        if name == GNOME_COPIED_FILES {
++                            gnome = Some((atom, bytes.clone()));
++                        }
++                        offered.push((atom, bytes));
++                    }
++                    if offered.is_empty() {
++                        continue;
++                    }
++                    let _ = conn.set_selection_owner(window, clipboard, x11rb::CURRENT_TIME);
++                    let _ = conn.flush();
++                    set_at = Some(Instant::now());
++                    retake_at = None;
++                    retakes_left = MAX_RETAKES;
++                }
++                Job::Clear => {
++                    offered.clear();
++                    gnome = None;
++                    retake_at = None;
++                    retakes_left = 0;
++                    // Only take it away when it is still ours: never clear someone else's.
++                    let owned = conn
++                        .get_selection_owner(clipboard)
++                        .ok()
++                        .and_then(|cookie| cookie.reply().ok())
++                        .is_some_and(|reply| reply.owner == window);
++                    if owned {
++                        let _ = conn.set_selection_owner(NONE, clipboard, x11rb::CURRENT_TIME);
++                        let _ = conn.flush();
++                    }
++                }
++            }
++        }
++
++        loop {
++            match conn.poll_for_event() {
++                Ok(Some(Event::SelectionRequest(request))) => {
++                    answer(&conn, &request, clipboard, targets_atom, &offered);
++                }
++                Ok(Some(Event::SelectionClear(clear))) => {
++                    if clear.selection == clipboard {
++                        let shortly_after_set = set_at
++                            .is_some_and(|at| at.elapsed() < Duration::from_secs(10));
++                        if retakes_left > 0 && shortly_after_set && retake_at.is_none() {
++                            retake_at = Some(Instant::now() + RETAKE_DELAY);
++                        }
++                    }
++                }
++                Ok(Some(_)) => {}
++                Ok(None) => break,
++                Err(_) => return,
++            }
++        }
++
++        if let Some(at) = retake_at {
++            if Instant::now() >= at {
++                retake_at = None;
++                retakes_left = retakes_left.saturating_sub(1);
++                let Some((gnome_atom, expected)) = gnome.as_ref() else {
++                    continue;
++                };
++                if selection_is_ours(clipboard, *gnome_atom, expected) {
++                    log::debug!("x11 clipboard: taking the file selection back from the daemon");
++                    let _ = conn.set_selection_owner(window, clipboard, x11rb::CURRENT_TIME);
++                    let _ = conn.flush();
++                    set_at = Some(Instant::now());
++                }
++            }
++        }
++
++        thread::sleep(POLL_INTERVAL);
++    }
++}
++
++fn answer(
++    conn: &RustConnection,
++    request: &xproto::SelectionRequestEvent,
++    clipboard: Atom,
++    targets_atom: Atom,
++    offered: &[(Atom, Vec<u8>)],
++) {
++    let mut property = NONE;
++    if request.selection == clipboard {
++        let prop = if request.property == NONE {
++            request.target
++        } else {
++            request.property
++        };
++        if request.target == targets_atom {
++            let atoms: Vec<u32> = offered.iter().map(|(atom, _)| *atom).collect();
++            if conn
++                .change_property32(
++                    PropMode::REPLACE,
++                    request.requestor,
++                    prop,
++                    AtomEnum::ATOM,
++                    &atoms,
++                )
++                .is_ok()
++            {
++                property = prop;
++            }
++        } else if let Some((atom, bytes)) = offered.iter().find(|(atom, _)| *atom == request.target)
++        {
++            if conn
++                .change_property8(PropMode::REPLACE, request.requestor, prop, *atom, bytes)
++                .is_ok()
++            {
++                property = prop;
++            }
++        }
++    }
++    let notify = SelectionNotifyEvent {
++        response_type: xproto::SELECTION_NOTIFY_EVENT,
++        sequence: 0,
++        time: request.time,
++        requestor: request.requestor,
++        selection: request.selection,
++        target: request.target,
++        property,
++    };
++    let _ = conn.send_event(false, request.requestor, EventMask::NO_EVENT, notify);
++    let _ = conn.flush();
++}
++
++/// Whether the current `CLIPBOARD` owner's GNOME file list is our list (as the daemon
++/// republishes it): the selection was taken over from our copy and not replaced by another
++/// program's copy.
++fn selection_is_ours(clipboard: Atom, gnome_atom: Atom, expected: &[u8]) -> bool {
++    let Ok((conn, screen_num)) = RustConnection::connect(None) else {
++        return false;
++    };
++    let Some(screen) = conn.setup().roots.get(screen_num) else {
++        return false;
++    };
++    let Ok(window) = conn.generate_id() else {
++        return false;
++    };
++    if conn
++        .create_window(
++            0,
++            window,
++            screen.root,
++            -10,
++            -10,
++            1,
++            1,
++            0,
++            WindowClass::INPUT_OUTPUT,
++            0,
++            &CreateWindowAux::new(),
++        )
++        .is_err()
++    {
++        return false;
++    }
++    let Some(property) = intern(&conn, "ARKE_CLIPBOARD_CHECK") else {
++        return false;
++    };
++    if conn
++        .convert_selection(window, clipboard, gnome_atom, property, x11rb::CURRENT_TIME)
++        .is_err()
++    {
++        return false;
++    }
++    let _ = conn.flush();
++
++    let deadline = Instant::now() + READ_TIMEOUT;
++    let mut got_property = None;
++    while Instant::now() < deadline {
++        match conn.poll_for_event() {
++            Ok(Some(Event::SelectionNotify(notify)))
++                if notify.requestor == window && notify.target == gnome_atom =>
++            {
++                if notify.property != NONE {
++                    got_property = Some(notify.property);
++                }
++                break;
++            }
++            Ok(Some(_)) => {}
++            Ok(None) => thread::sleep(Duration::from_millis(10)),
++            Err(_) => return false,
++        }
++    }
++    let Some(property) = got_property else {
++        return false;
++    };
++    let Some(reply) = conn
++        .get_property(true, window, property, AtomEnum::ANY, 0, 1 << 20)
++        .ok()
++        .and_then(|cookie| cookie.reply().ok())
++    else {
++        return false;
++    };
++    trim_end(&reply.value) == trim_end(expected)
++}
++
++fn trim_end(bytes: &[u8]) -> &[u8] {
++    let mut end = bytes.len();
++    while end > 0 && matches!(bytes[end - 1], b'\n' | b'\r' | b' ' | b'\t') {
++        end -= 1;
++    }
++    &bytes[..end]
++}
